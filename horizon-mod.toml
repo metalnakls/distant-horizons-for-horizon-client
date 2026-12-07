@@ -8,6 +8,9 @@ api = "0.2"
 side = "client"
 capabilities = ["registries"]
 
+[dependencies]
+living_horizon = { version = "^0.20", optional = true }
+
 [native]
 game = "26.3"
 horizon = "80b6166ab07d0844cfa1f736a2e0ec550d861a97"

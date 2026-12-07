@@ -543,6 +543,7 @@ pub(super) fn yield_to_builtin(game: &mut Game<'_>) {
 
 /// End the session and release its queued and resident tiles.
 fn stop(game: &mut Game<'_>, session: Session) {
+    distant_horizons_for_horizon_client::set_ground_query(None);
     if let Some(renderer) = &mut game.renderer {
         renderer.clear_lods();
     }
@@ -551,7 +552,26 @@ fn stop(game: &mut Game<'_>, session: Session) {
 }
 
 /// Once per client frame.
+fn query_ground(
+    root: &std::path::Path,
+    dimension: &str,
+    remote: bool,
+    x: i32,
+    z: i32,
+    y: f64,
+    clearance: i32,
+) -> Option<(u32, i32)> {
+    SESSION.with_borrow(|slot| {
+        let session = slot.as_ref()?;
+        if session.key.root != root || session.key.dimension != dimension || session.key.remote != remote {
+            return None;
+        }
+        session.engine.ground_candidate(x, z, y, clearance)
+    })
+}
+
 pub(super) fn frame(game: &mut Game<'_>) {
+    distant_horizons_for_horizon_client::set_ground_query(Some(query_ground));
     if !game.native_window() {
         return;
     }

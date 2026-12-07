@@ -34,3 +34,12 @@ impl Hooks for DistantHorizons {
         }
     }
 }
+
+/// Publish the live terrain provider only when Living Horizon is installed.
+pub type GroundQuery = fn(&std::path::Path, &str, bool, i32, i32, f64, i32) -> Option<(u32, i32)>;
+pub fn set_ground_query(query: Option<GroundQuery>) {
+    #[cfg(feature = "living_horizon")]
+    living_horizon::set_ground_query(query);
+    #[cfg(not(feature = "living_horizon"))]
+    let _ = query;
+}

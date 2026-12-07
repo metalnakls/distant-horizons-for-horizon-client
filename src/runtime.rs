@@ -338,6 +338,61 @@ pub struct FullDataSource {
     pub is_empty: bool,
 }
 
+/// A conservative surface candidate from a visited, exact block column.
+/// The caller still checks the returned block against the game collision facts.
+pub fn ground_candidate(
+    source: &FullDataSource,
+    blocks: &BlockTable,
+    min_y: i32,
+    x: i32,
+    z: i32,
+    y: f64,
+    clearance: i32,
+) -> Option<(u32, i32)> {
+    if !y.is_finite()
+        || !(2..=16).contains(&clearance)
+        || source.pos != pos::containing_block(pos::SECTION_BLOCK_DETAIL_LEVEL, x, z)
+    {
+        return None;
+    }
+    let (rx, rz) = (x.rem_euclid(pos::WIDTH), z.rem_euclid(pos::WIDTH));
+    if source.gen_steps[index(rx, rz)] != gen_step::LIGHT {
+        return None;
+    }
+    let mut best: Option<(u32, i32, f64)> = None;
+    for pair in source.column(rx, rz).windows(2) {
+        let (above, floor) = (pair[0], pair[1]);
+        if full_point::height(above) < clearance
+            || full_point::height(floor) <= 0
+            || full_point::bottom_y(above) != full_point::top_y(floor)
+        {
+            continue;
+        }
+        let (aid, fid) = (full_point::id(above), full_point::id(floor));
+        if aid as usize >= source.mapping.len() || fid as usize >= source.mapping.len() {
+            continue;
+        }
+        let (air_state, state) = (source.mapping.state(aid), source.mapping.state(fid));
+        if air_state as usize >= blocks.states.len() || state as usize >= blocks.states.len() {
+            continue;
+        }
+        let (a, b) = (blocks.get(air_state), blocks.get(state));
+        let top = min_y.checked_add(full_point::top_y(floor))?;
+        let gap = (f64::from(top) - y).abs();
+        if a.air
+            && b.solid
+            && b.opacity == 16
+            && !b.liquid
+            && b.material != material::LEAVES
+            && gap <= 4.0
+            && best.is_none_or(|(_, _, old)| gap < old)
+        {
+            best = Some((state, top, gap));
+        }
+    }
+    best.map(|(state, top, _)| (state, top))
+}
+
 /// `FullDataSourceV2.relativePosToIndex`.
 pub fn index(x: i32, z: i32) -> usize {
     debug_assert!((0..pos::WIDTH).contains(&x) && (0..pos::WIDTH).contains(&z));
@@ -2066,6 +2121,21 @@ pub mod engine {
     }
 
     impl<H: Host> Engine<H> {
+        /// Query only a visited full-resolution column already in memory.
+        pub fn ground_candidate(&self, x: i32, z: i32, y: f64, clearance: i32) -> Option<(u32, i32)> {
+            let key = pos::containing_block(pos::SECTION_BLOCK_DETAIL_LEVEL, x, z);
+            let source = self.shared.store.lock().ok()?.sections.get(&key)?.clone();
+            super::ground_candidate(
+                &source,
+                self.shared.host.blocks(),
+                self.shared.host.build_height().0,
+                x,
+                z,
+                y,
+                clearance,
+            )
+        }
+
         /// `dir`: where the sections are kept (none: in memory only).
         pub fn new(host: H, dir: Option<PathBuf>, fingerprint: u64, settings: WorkSettings, threads: usize) -> Self {
             let shared = Arc::new(Shared {
@@ -2669,6 +2739,51 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn ground_candidates_reject_unsafe_or_inexact_columns() {
+        let pos = pos::containing_block(6, -1, -65);
+        let mut source = FullDataSource::empty(pos);
+        let air = source.mapping.add_if_not_present(0, AIR);
+        let stone = source.mapping.add_if_not_present(0, STONE);
+        let water = source.mapping.add_if_not_present(0, WATER);
+        let bad = source.mapping.add_if_not_present(0, 99999);
+        let point = |id, height, bottom| full_point::encode(id, height, bottom, 0, 15).unwrap();
+        let at = (63, 63);
+        let put = |s: &mut FullDataSource, top, floor, step| s.set_column(at.0, at.1, vec![top, floor], step);
+        put(&mut source, point(air, 8, 134), point(stone, 5, 129), gen_step::LIGHT);
+        let check = |s: &FullDataSource| ground_candidate(s, &blocks(), -64, -1, -65, 70.0, 2);
+        assert_eq!(check(&source), Some((STONE, 70)));
+        assert_eq!(
+            ground_candidate(&source, &blocks(), -64, -1, -65, 70.0, 8),
+            Some((STONE, 70))
+        );
+        assert!(ground_candidate(&source, &blocks(), -64, -1, -65, 70.0, 9).is_none());
+        assert!(ground_candidate(&source, &blocks(), -64, -1, -65, 70.0, 17).is_none());
+        assert!(ground_candidate(&source, &blocks(), -64, -1, -65, f64::NAN, 2).is_none());
+        assert!(ground_candidate(&source, &blocks(), -64, -2, -65, 70.0, 2).is_none());
+        put(
+            &mut source,
+            point(air, 8, 134),
+            point(stone, 5, 129),
+            gen_step::DOWN_SAMPLED,
+        );
+        assert!(check(&source).is_none());
+        put(&mut source, point(air, 8, 134), point(stone, 5, 129), gen_step::SURFACE);
+        assert!(check(&source).is_none());
+        put(&mut source, point(air, 1, 134), point(stone, 5, 129), gen_step::LIGHT);
+        assert!(check(&source).is_none());
+        put(&mut source, point(air, 8, 135), point(stone, 5, 129), gen_step::LIGHT);
+        assert!(check(&source).is_none());
+        put(&mut source, point(water, 8, 134), point(stone, 5, 129), gen_step::LIGHT);
+        assert!(check(&source).is_none());
+        put(&mut source, point(air, 8, 134), point(water, 5, 129), gen_step::LIGHT);
+        assert!(check(&source).is_none());
+        put(&mut source, point(bad, 8, 134), point(stone, 5, 129), gen_step::LIGHT);
+        assert!(check(&source).is_none());
+        put(&mut source, point(air, 8, 134), point(stone, 5, 129), gen_step::LIGHT);
+        assert!(ground_candidate(&source, &blocks(), -64, -1, -65, 76.0, 2).is_none());
     }
 
     /// A chunk of stone up to `height(x, z)` (exclusive), grass on top.
