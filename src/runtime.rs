@@ -395,7 +395,7 @@ pub fn ground_candidate(
 
 /// A dry exposed surface from a full-resolution visited column, independent of viewer height.
 /// An unknown, wet or obstructed top is never replaced with an underground floor.
-pub fn exposed_surface(source:&FullDataSource,blocks:&BlockTable,min_y:i32,x:i32,z:i32)->Option<(u32,i32)> {
+pub fn exposed_surface(source:&FullDataSource,blocks:&BlockTable,min_y:i32,x:i32,z:i32)->Option<(u32,i32,u16)> {
     if source.pos != pos::containing_block(pos::SECTION_BLOCK_DETAIL_LEVEL,x,z) {return None;}
     let (rx,rz)=(x.rem_euclid(pos::WIDTH),z.rem_euclid(pos::WIDTH));
     if source.gen_steps[index(rx,rz)] != gen_step::LIGHT {return None;}
@@ -404,7 +404,7 @@ pub fn exposed_surface(source:&FullDataSource,blocks:&BlockTable,min_y:i32,x:i32
         let state=source.mapping.state(id);if state as usize>=blocks.states.len(){return None;}
         let block=blocks.get(state);if block.air {continue;}
         if full_point::height(point)<=0 || !block.solid || block.opacity!=16 || block.liquid || block.material==material::LEAVES {return None;}
-        return Some((state,min_y.checked_add(full_point::top_y(point))?));
+        return Some((state,min_y.checked_add(full_point::top_y(point))?,source.mapping.get(id).0));
     }
     None
 }
@@ -2185,7 +2185,7 @@ pub mod engine {
         }
 
         /// Surface of an exact, visited column already held by the live terrain session.
-        pub fn exposed_surface(&self,x:i32,z:i32)->Option<(u32,i32)> {
+        pub fn exposed_surface(&self,x:i32,z:i32)->Option<(u32,i32,u16)> {
             let key=pos::containing_block(pos::SECTION_BLOCK_DETAIL_LEVEL,x,z);
             let source=self.shared.store.lock().ok()?.sections.get(&key)?.clone();
             super::exposed_surface(&source,self.shared.host.blocks(),self.shared.host.build_height().0,x,z)
@@ -2867,10 +2867,10 @@ mod tests {
     #[test]
     fn exposed_surface_uses_topmost_dry_ground_without_viewer_height() {
         let mut source=FullDataSource::empty(pos::containing_block(6,-1,-65));
-        let air=source.mapping.add_if_not_present(0,AIR);let stone=source.mapping.add_if_not_present(0,STONE);let water=source.mapping.add_if_not_present(0,WATER);
+        let air=source.mapping.add_if_not_present(0,AIR);let stone=source.mapping.add_if_not_present(7,STONE);let water=source.mapping.add_if_not_present(0,WATER);
         let point=|id,height,bottom| full_point::encode(id,height,bottom,0,15).unwrap();
         source.set_column(63,63,vec![point(air,8,134),point(stone,5,129)],gen_step::LIGHT);
-        assert_eq!(exposed_surface(&source,&blocks(),-64,-1,-65),Some((STONE,70)));
+        assert_eq!(exposed_surface(&source,&blocks(),-64,-1,-65),Some((STONE,70,7)));
         assert_eq!(exposed_surface(&source,&blocks(),-64,-2,-65),None);
         source.set_column(63,63,vec![point(air,8,142),point(water,8,134),point(stone,5,129)],gen_step::LIGHT);
         assert_eq!(exposed_surface(&source,&blocks(),-64,-1,-65),None);

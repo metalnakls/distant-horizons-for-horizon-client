@@ -572,7 +572,7 @@ fn query_ground(
     })
 }
 
-fn query_surface(root:&std::path::Path,dimension:&str,remote:bool,x:i32,z:i32)->Option<(u32,i32)> {
+fn query_surface(root:&std::path::Path,dimension:&str,remote:bool,x:i32,z:i32)->Option<(u32,i32,u16)> {
     SESSION.with_borrow(|slot| {let session=slot.as_ref()?;
         if session.key.root!=root || session.key.dimension!=dimension || session.key.remote!=remote {return None;}
         session.engine.exposed_surface(x,z)
