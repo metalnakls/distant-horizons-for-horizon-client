@@ -409,6 +409,19 @@ pub fn exposed_surface(source:&FullDataSource,blocks:&BlockTable,min_y:i32,x:i32
     None
 }
 
+/// Topmost exposed liquid in a full-resolution visited column.
+/// Unknown columns and liquid beneath solid cover do not count as open water.
+pub fn exposed_water(source:&FullDataSource,blocks:&BlockTable,min_y:i32,x:i32,z:i32)->Option<(u32,i32)> {
+    if source.pos!=pos::containing_block(pos::SECTION_BLOCK_DETAIL_LEVEL,x,z) {return None;}
+    let (rx,rz)=(x.rem_euclid(pos::WIDTH),z.rem_euclid(pos::WIDTH));
+    if source.gen_steps[index(rx,rz)]!=gen_step::LIGHT {return None;}
+    for &point in source.column(rx,rz) {let id=full_point::id(point);if id as usize>=source.mapping.len(){return None;}
+        let state=source.mapping.state(id);if state as usize>=blocks.states.len(){return None;}let block=blocks.get(state);
+        if block.air {continue;}if !block.liquid || full_point::height(point)<=0 {return None;}
+        return Some((state,min_y.checked_add(full_point::top_y(point))?));
+    }None
+}
+
 /// Whether the exact visited column has opaque terrain at a world height.
 /// Missing sections, unknown mappings and uncovered vertical spans are unknown.
 pub fn opaque_at(source:&FullDataSource,blocks:&BlockTable,min_y:i32,x:i32,y:i32,z:i32)->Option<bool> {
@@ -2191,6 +2204,13 @@ pub mod engine {
             super::exposed_surface(&source,self.shared.host.blocks(),self.shared.host.build_height().0,x,z)
         }
 
+        /// Exposed liquid from an exact, visited column already in memory.
+        pub fn exposed_water(&self,x:i32,z:i32)->Option<(u32,i32)> {
+            let key=pos::containing_block(pos::SECTION_BLOCK_DETAIL_LEVEL,x,z);
+            let source=self.shared.store.lock().ok()?.sections.get(&key)?.clone();
+            super::exposed_water(&source,self.shared.host.blocks(),self.shared.host.build_height().0,x,z)
+        }
+
         /// Check a bounded group of far-terrain rays off the render thread.
         /// The worker snapshots each needed full-resolution section at most once;
         /// unavailable columns or a stopped session yield unknown, never clear.
@@ -2876,6 +2896,20 @@ mod tests {
         assert_eq!(exposed_surface(&source,&blocks(),-64,-1,-65),None);
         source.set_column(63,63,vec![point(air,8,134),point(stone,5,129)],gen_step::DOWN_SAMPLED);
         assert_eq!(exposed_surface(&source,&blocks(),-64,-1,-65),None);
+    }
+
+    #[test]
+    fn exposed_water_rejects_land_cover_and_unknown_columns() {
+        let mut source=FullDataSource::empty(pos::containing_block(6,-1,-65));
+        let air=source.mapping.add_if_not_present(0,AIR);let stone=source.mapping.add_if_not_present(0,STONE);let water=source.mapping.add_if_not_present(0,WATER);
+        let point=|id,height,bottom|full_point::encode(id,height,bottom,0,15).unwrap();
+        source.set_column(63,63,vec![point(air,8,134),point(water,5,129),point(stone,4,125)],gen_step::LIGHT);
+        assert_eq!(exposed_water(&source,&blocks(),-64,-1,-65),Some((WATER,70)));
+        source.set_column(63,63,vec![point(air,8,136),point(stone,2,134),point(water,5,129)],gen_step::LIGHT);
+        assert_eq!(exposed_water(&source,&blocks(),-64,-1,-65),None);
+        source.set_column(63,63,vec![point(air,8,134),point(water,5,129)],gen_step::SURFACE);
+        assert_eq!(exposed_water(&source,&blocks(),-64,-1,-65),None);
+        assert_eq!(exposed_water(&source,&blocks(),-64,-2,-65),None);
     }
 
     #[test]

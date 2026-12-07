@@ -545,6 +545,7 @@ pub(super) fn yield_to_builtin(game: &mut Game<'_>) {
 fn stop(game: &mut Game<'_>, session: Session) {
     distant_horizons_for_horizon_client::set_ground_query(None);
     distant_horizons_for_horizon_client::set_surface_query(None);
+    distant_horizons_for_horizon_client::set_water_query(None);
     distant_horizons_for_horizon_client::set_sight_query(None);
     if let Some(renderer) = &mut game.renderer {
         renderer.clear_lods();
@@ -586,9 +587,17 @@ fn query_sight(root:&std::path::Path,dimension:&str,remote:bool,eye:[f64;3],targ
     })
 }
 
+fn query_water(root:&std::path::Path,dimension:&str,remote:bool,x:i32,z:i32)->Option<(u32,i32)> {
+    SESSION.with_borrow(|slot| {let session=slot.as_ref()?;
+        if session.key.root!=root || session.key.dimension!=dimension || session.key.remote!=remote {return None;}
+        session.engine.exposed_water(x,z)
+    })
+}
+
 pub(super) fn frame(game: &mut Game<'_>) {
     distant_horizons_for_horizon_client::set_ground_query(Some(query_ground));
     distant_horizons_for_horizon_client::set_surface_query(Some(query_surface));
+    distant_horizons_for_horizon_client::set_water_query(Some(query_water));
     distant_horizons_for_horizon_client::set_sight_query(Some(query_sight));
     if !game.native_window() {
         return;

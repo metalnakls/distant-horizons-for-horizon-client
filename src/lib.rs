@@ -62,3 +62,12 @@ pub fn set_sight_query(query:Option<SightQuery>) {
     #[cfg(not(feature = "living_horizon"))]
     let _ = query;
 }
+
+/// Publish exposed liquid surfaces only when Living Horizon is installed.
+pub type WaterQuery = fn(&std::path::Path,&str,bool,i32,i32)->Option<(u32,i32)>;
+pub fn set_water_query(query:Option<WaterQuery>) {
+    #[cfg(feature = "living_horizon")]
+    living_horizon::set_water_query(query);
+    #[cfg(not(feature = "living_horizon"))]
+    let _ = query;
+}
