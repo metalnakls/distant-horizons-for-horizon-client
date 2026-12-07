@@ -1,0 +1,36 @@
+pub mod runtime;
+
+use mod_api::{Hooks, Registrar, RegistrationContext, SettingSpec};
+use runtime::{HorizontalQuality, Settings};
+
+#[derive(Default)]
+struct DistantHorizons;
+
+#[mod_api::horizon_mod]
+impl Hooks for DistantHorizons {
+    fn register(&self, registrar: &mut dyn Registrar, _: &RegistrationContext) {
+        let defaults = Settings::default();
+        for setting in [
+            SettingSpec::toggle("enabled", "distant_horizons.enabled", defaults.enabled),
+            SettingSpec::choice(
+                "distance",
+                "distant_horizons.distance",
+                runtime::DISTANCES.map(|chunks| format!("distant_horizons.distance.{chunks}")),
+                defaults.distance,
+            ),
+            SettingSpec::choice(
+                "quality",
+                "distant_horizons.quality",
+                HorizontalQuality::ALL.map(|quality| format!("distant_horizons.quality.{}", quality.name())),
+                defaults.quality.index(),
+            ),
+            SettingSpec::toggle("generation", "distant_horizons.generation", defaults.generation),
+            SettingSpec::toggle("cave_culling", "distant_horizons.cave_culling", defaults.cave_culling),
+            SettingSpec::toggle("debug", "distant_horizons.debug", defaults.debug),
+        ] {
+            registrar
+                .register_setting(setting)
+                .expect("valid Distant Horizons setting");
+        }
+    }
+}

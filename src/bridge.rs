@@ -1,14 +1,7 @@
-// Horizon's side of the Distant Horizons port, added to the game as
-// `game::distant_horizons_bridge`: the block table, chunks and world
-// generator `game::distant_horizons` reads, the meshes it makes in Horizon's
-// far-terrain format, and the session that runs it for the world the player
-// is in. Only this module knows Horizon's types; it compiles only inside the
-// game (the mod's Cargo library is runtime.rs alone).
-//
-// Part of Distant Horizons for Horizon Client, LGPL-3.0 (see runtime.rs).
+// The Horizon adapter for the standalone Distant Horizons terrain engine.
 
 use crate::game::Game;
-use crate::game::distant_horizons::{
+use distant_horizons_for_horizon_client::runtime::{
     self as dh, BlockInfo, BlockTable, ChunkView, ColumnSampler, DetailPlan, Dir, FullDataSource, Host, Quad,
     RenderSettings, SampledRun, Settings,
     engine::{Engine, Near, WorkSettings},
@@ -73,7 +66,13 @@ fn block_table(facts: &horizon_client::blocks::BlockFacts) -> BlockTable {
             let opaque = (f.solid_render || name.ends_with("_leaves")) && !see_through;
             BlockInfo {
                 air,
-                opacity: if air { 0 } else if opaque { 16 } else { f.dampening.min(15) },
+                opacity: if air {
+                    0
+                } else if opaque {
+                    16
+                } else {
+                    f.dampening.min(15)
+                },
                 // Chorus is thin, but a visible part of the far End.
                 solid: !air && (f.full_collision || name.starts_with("chorus_")),
                 liquid,
@@ -129,7 +128,11 @@ impl ChunkView for LoadedChunk {
             .map_or(MIN_Y, |y| y + 1)
     }
     fn state(&self, x: i32, y: i32, z: i32) -> u32 {
-        if (MIN_Y..MIN_Y + HEIGHT).contains(&y) { self.chunk.get(x, y, z) } else { self.air }
+        if (MIN_Y..MIN_Y + HEIGHT).contains(&y) {
+            self.chunk.get(x, y, z)
+        } else {
+            self.air
+        }
     }
     fn biome(&self, x: i32, y: i32, z: i32) -> u16 {
         self.chunk.biome(x, y, z)
@@ -208,7 +211,10 @@ impl HorizonHost {
     fn resolve(&self, state: u32, direction: Direction) -> [Option<Style>; 2] {
         let assets = &self.context.assets;
         let render = &self.context.render;
-        let name = assets.registry.state(BlockStateId(state)).map_or("", |s| s.name.as_str());
+        let name = assets
+            .registry
+            .state(BlockStateId(state))
+            .map_or("", |s| s.name.as_str());
         let fluid = match name {
             "minecraft:water" | "minecraft:bubble_column" => Some(("block/water_still", true)),
             "minecraft:lava" => Some(("block/lava_still", false)),
@@ -239,7 +245,10 @@ impl HorizonHost {
             _ if leaves => Tint::Foliage,
             _ => Tint::Grass,
         };
-        let models = render.model_catalog.collect(BlockStateId(state), BlockPos::new(0, 0, 0)).ok();
+        let models = render
+            .model_catalog
+            .collect(BlockStateId(state), BlockPos::new(0, 0, 0))
+            .ok();
         let mut matching = models
             .iter()
             .flatten()
@@ -378,9 +387,19 @@ fn emit_quad(mesh: &mut SectionMesh, face: &Face, [u0, v0, u1, v1]: [f32; 4]) {
         Dir::West | Dir::East => [pos[2], -pos[1]],
     });
     let corner = [0, 1].map(|i| uvs.iter().map(|uv| uv[i]).fold(f32::INFINITY, f32::min).floor());
-    let out = if face.translucent { &mut mesh.translucent } else { &mut mesh.solid };
+    let out = if face.translucent {
+        &mut mesh.translucent
+    } else {
+        &mut mesh.solid
+    };
     out.extend(points.into_iter().zip(uvs).map(|(pos, uv)| {
-        TerrainVertex::tiled(pos, [uv[0] - corner[0], uv[1] - corner[1]], face.layer, face.color, face.light)
+        TerrainVertex::tiled(
+            pos,
+            [uv[0] - corner[0], uv[1] - corner[1]],
+            face.layer,
+            face.color,
+            face.light,
+        )
     }));
 }
 
@@ -425,15 +444,19 @@ thread_local! {
     static NOTICE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-pub(super) fn settings(game: &Game<'_>) -> Settings {
-    SETTINGS.with_borrow_mut(|s| *s.get_or_insert_with(|| Settings::read(|k| game.native_setting(dh::ID, k))))
+fn settings(game: &Game<'_>) -> Settings {
+    SETTINGS.with_borrow_mut(|s| *s.get_or_insert_with(|| Settings::read(|k| game.setting(dh::ID, k))))
 }
 
-pub(super) fn set_settings(game: &Game<'_>, settings: Settings) {
+fn set_settings(game: &Game<'_>, settings: Settings) {
     for (key, value) in settings.stored() {
-        game.native_set_setting(dh::ID, key, &value);
+        game.set_setting(dh::ID, key, &value);
     }
     SETTINGS.with_borrow_mut(|s| *s = Some(settings));
+}
+
+pub(super) fn invalidate_settings() {
+    SETTINGS.set(None);
 }
 
 fn work_settings(game: &Game<'_>, settings: &Settings) -> WorkSettings {
@@ -485,7 +508,13 @@ fn start(game: &mut Game<'_>, key: WorldKey, settings: &Settings) -> Session {
         styles: Mutex::new(HashMap::new()),
     };
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let engine = Engine::new(host, dir.clone(), fingerprint, work_settings(game, settings), dh::engine::worker_threads(cores));
+    let engine = Engine::new(
+        host,
+        dir.clone(),
+        fingerprint,
+        work_settings(game, settings),
+        dh::engine::worker_threads(cores),
+    );
     match &dir {
         Some(dir) => log::info!("Distant Horizons: started, keeping LODs in {}", dir.display()),
         None => log::info!("Distant Horizons: started, keeping LODs in memory"),
@@ -503,19 +532,25 @@ fn start(game: &mut Game<'_>, key: WorldKey, settings: &Settings) -> Session {
     }
 }
 
-/// Takes the session's tiles out of the renderer and ends it (its sections
-/// are saved as the engine stops).
+/// Release the shared far-terrain renderer before Horizon starts using it.
+pub(super) fn yield_to_builtin(game: &mut Game<'_>) {
+    if game.lod_distance() > 0
+        && let Some(session) = SESSION.take()
+    {
+        stop(game, session);
+    }
+}
+
+/// End the session and release its queued and resident tiles.
 fn stop(game: &mut Game<'_>, session: Session) {
     if let Some(renderer) = &mut game.renderer {
-        let removed: Vec<TileKey> = session.engine.shown_sections().map(tile).collect();
-        renderer.queue_lods(Vec::new(), removed, None);
-        renderer.upload_lods(UPLOAD_BUDGET);
+        renderer.clear_lods();
     }
     drop(session);
     RADIUS.set(0);
 }
 
-/// Once a frame (`native_frame`).
+/// Once per client frame.
 pub(super) fn frame(game: &mut Game<'_>) {
     if !game.native_window() {
         return;
@@ -525,12 +560,12 @@ pub(super) fn frame(game: &mut Game<'_>) {
     let in_world = game.renderer.is_some() && game.player.is_some() && game.title.is_none();
     // Horizon's own far terrain (Video Settings > LOD Distance) draws in the
     // same place: Distant Horizons waits while it is on.
-    let builtin = game.settings.horizon.lod_distance > 0;
+    let builtin = game.lod_distance() > 0;
     if builtin && in_world && settings.enabled && !NOTICE.get() {
         NOTICE.set(true);
         game.native_chat("Distant Horizons is paused while Video Settings > LOD Distance is on.");
     }
-    let active = game.native_on(dh::ID) && settings.enabled && in_world && !builtin;
+    let active = game.on(dh::ID) && settings.enabled && in_world && !builtin;
     let key = WorldKey {
         root: game.save.root.clone(),
         dimension: game.dim.id(),
@@ -643,11 +678,13 @@ pub(super) fn terrain_distance(value: i32) -> i32 {
 /// joins its own server). The game builds that tree again when the server
 /// sends a new one, and `/dh` goes back into it then.
 fn add_commands(game: &mut Game<'_>) {
-    if !game.native_on(dh::ID) {
+    if !game.on(dh::ID) {
         return;
     }
     let Some(remote) = &mut game.remote else { return };
-    let Some(tree) = with_commands(&remote.chat_tree) else { return };
+    let Some(tree) = with_commands(&remote.chat_tree) else {
+        return;
+    };
     remote.chat_tree = tree;
 }
 
@@ -705,7 +742,11 @@ pub(super) fn command(game: &mut Game<'_>, command: &str) -> bool {
                     if generator { "on" } else { "none" },
                     game.streaming.radius,
                     game.streaming.center,
-                    if dir.is_some() { "saved in the world" } else { "in memory" },
+                    if dir.is_some() {
+                        "saved in the world"
+                    } else {
+                        "in memory"
+                    },
                 ),
                 None => format!("Distant Horizons {}: not running here", dh::VERSION),
             }
@@ -727,7 +768,11 @@ pub(super) fn command(game: &mut Game<'_>, command: &str) -> bool {
                 "/dh [{}]",
                 dh::COMMANDS
                     .iter()
-                    .map(|(w, v)| if v.is_empty() { (*w).to_owned() } else { format!("{w} {}", v.join("|")) })
+                    .map(|(w, v)| if v.is_empty() {
+                        (*w).to_owned()
+                    } else {
+                        format!("{w} {}", v.join("|"))
+                    })
                     .collect::<Vec<_>>()
                     .join(" | ")
             ),
@@ -738,9 +783,13 @@ pub(super) fn command(game: &mut Game<'_>, command: &str) -> bool {
 }
 
 /// The debug box: shown with the debug detail colours.
-pub(super) fn hud(game: &mut Game<'_>, batch: &mut horizon_client::hud::HudBatch, corners: &mut horizon_client::extras_hud::Corners) {
+pub(super) fn hud(
+    game: &Game<'_>,
+    batch: &mut horizon_client::hud::HudBatch,
+    corners: &mut horizon_client::extras_hud::Corners,
+) {
     use horizon_client::extras::Corner;
-    if !game.native_on(dh::ID) || !settings(game).debug || !game.native_corner_shown(Corner::BottomLeft) {
+    if !game.on(dh::ID) || !settings(game).debug || !game.native_corner_shown(Corner::BottomLeft) {
         return;
     }
     let Some(s) = SESSION.with_borrow(|s| s.as_ref().map(|s| s.engine.stats())) else {
@@ -750,7 +799,11 @@ pub(super) fn hud(game: &mut Game<'_>, batch: &mut horizon_client::hud::HudBatch
         format!("DH {}: {}/{} sections", dh::VERSION, s.shown, s.wanted),
         format!("{} queued, {} generated, {} chunks", s.queued, s.generated, s.chunks),
     ];
-    let w = lines.iter().map(|l| game.native_text_width(l)).fold(0.0, f32::max) + 4.0;
+    let w = lines
+        .iter()
+        .map(|l| game.native_text_width(batch, l))
+        .fold(0.0, f32::max)
+        + 4.0;
     let h = 10.0 * lines.len() as f32 + 2.0;
     let (x, y) = corners.place(Corner::BottomLeft, w, h);
     game.native_fill(batch, [x, y, w, h], 0x7800_0000);

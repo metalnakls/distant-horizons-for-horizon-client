@@ -1,0 +1,70 @@
+id = "distant_horizons"
+name = "Distant Horizons for Horizon Client"
+version = "0.1.1"
+description = "Distant Horizons terrain and distant generation for Horizon."
+authors = ["Deniz Şahin"]
+license = "LGPL-3.0-only"
+api = "0.2"
+side = "client"
+capabilities = ["registries"]
+
+[native]
+game = "26.3"
+horizon = "80b6166ab07d0844cfa1f736a2e0ec550d861a97"
+mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
+
+[[native.module]]
+id = "bridge"
+file = "crates/horizon-client/src/game.rs"
+name = "distant_horizons_bridge"
+source = "src/bridge.rs"
+
+[[native.mixin]]
+id = "frame"
+kind = "HEAD"
+target = "horizon_client::game::native_hooks::render_frame_post::Game<'_>::native_render_frame_post"
+helper = "src/mixins/frame.rs"
+bindings = [{ name = "game", ty = "&mut Game<'_>", value = "&mut *self" }]
+
+[[native.mixin]]
+id = "distance"
+kind = "RETURN"
+target = "horizon_client::game::render_settings::Game<'_>::terrain_distance"
+helper = "src/mixins/distance.rs"
+bindings = [{ name = "value", ty = "i32", value = "$value" }]
+
+[[native.mixin]]
+id = "command"
+kind = "HEAD"
+target = "horizon_client::game::native_hooks::base::Game<'_>::native_command"
+helper = "src/mixins/command.rs"
+bindings = [
+    { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
+    { name = "command", ty = "&str", value = "command" },
+    { name = "ran", ty = "&mut bool", value = "&mut *ran" },
+]
+
+[[native.mixin]]
+id = "hud"
+kind = "HEAD"
+target = "horizon_client::game::native_hooks::render_gui_post::Game<'_>::native_render_gui_post"
+helper = "src/mixins/hud.rs"
+bindings = [
+    { name = "game", ty = "&Game<'_>", value = "self" },
+    { name = "batch", ty = "&mut HudBatch", value = "&mut *draw" },
+    { name = "corners", ty = "&mut Corners", value = "&mut *corners" },
+]
+
+[[native.mixin]]
+id = "settings"
+kind = "HEAD"
+target = "horizon_client::game::native_hooks::base::Game<'_>::native_setting_changed"
+helper = "src/mixins/settings.rs"
+bindings = [{ name = "mod_id", ty = "&str", value = "mod_id" }]
+
+[[native.mixin]]
+id = "builtin_lod"
+kind = "HEAD"
+target = "horizon_client::game::world_update::Game<'_>::prepare_lod"
+helper = "src/mixins/builtin_lod.rs"
+bindings = [{ name = "game", ty = "&mut Game<'_>", value = "&mut *self" }]

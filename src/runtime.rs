@@ -927,6 +927,10 @@ pub enum HorizontalQuality {
 #[allow(dead_code)]
 impl HorizontalQuality {
     pub const ALL: [Self; 5] = [Self::Lowest, Self::Low, Self::Medium, Self::High, Self::Extreme];
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
     /// `(quadraticBase, distanceUnitInBlocks)`.
     pub fn values(self) -> (f64, i32) {
         match self {
@@ -1787,10 +1791,22 @@ impl Settings {
         };
         let distance = get("distance")
             .and_then(|v| v.trim().parse::<i32>().ok())
-            .and_then(|v| DISTANCES.iter().position(|&d| d == v))
+            .and_then(|value| {
+                DISTANCES
+                    .iter()
+                    .position(|&chunks| chunks == value)
+                    .or_else(|| usize::try_from(value).ok().filter(|&index| index < DISTANCES.len()))
+            })
             .unwrap_or(d.distance);
         let quality = get("quality")
-            .and_then(|v| HorizontalQuality::ALL.into_iter().find(|q| q.name() == v.trim()))
+            .and_then(|value| {
+                let value = value.trim();
+                value
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|index| HorizontalQuality::ALL.get(index).copied())
+                    .or_else(|| HorizontalQuality::ALL.into_iter().find(|q| q.name() == value))
+            })
             .unwrap_or(d.quality);
         Self {
             enabled: flag("enabled", d.enabled),
@@ -1804,8 +1820,8 @@ impl Settings {
     pub fn stored(&self) -> Vec<(&'static str, String)> {
         vec![
             ("enabled", self.enabled.to_string()),
-            ("distance", self.radius_chunks().to_string()),
-            ("quality", self.quality.name().to_owned()),
+            ("distance", self.distance.to_string()),
+            ("quality", self.quality.index().to_string()),
             ("generation", self.generation.to_string()),
             ("cave_culling", self.cave_culling.to_string()),
             ("debug", self.debug.to_string()),
@@ -1813,34 +1829,6 @@ impl Settings {
     }
     pub fn radius_chunks(&self) -> i32 {
         DISTANCES[self.distance]
-    }
-    pub fn labels(&self) -> Vec<String> {
-        let on = |b: bool| if b { "ON" } else { "OFF" };
-        vec![
-            format!("Distant Horizons: {}", on(self.enabled)),
-            format!("LOD render distance: {} chunks", self.radius_chunks()),
-            format!("Horizontal quality: {}", self.quality.label()),
-            format!("Distant generation: {}", on(self.generation)),
-            format!("Cave culling: {}", on(self.cave_culling)),
-            format!("Debug detail colours: {}", on(self.debug)),
-        ]
-    }
-    pub fn click(&mut self, button: usize) {
-        match button {
-            0 => self.enabled = !self.enabled,
-            1 => self.distance = (self.distance + 1) % DISTANCES.len(),
-            2 => {
-                let i = HorizontalQuality::ALL
-                    .iter()
-                    .position(|&q| q == self.quality)
-                    .unwrap_or(2);
-                self.quality = HorizontalQuality::ALL[(i + 1) % HorizontalQuality::ALL.len()];
-            }
-            3 => self.generation = !self.generation,
-            4 => self.cave_culling = !self.cave_culling,
-            5 => self.debug = !self.debug,
-            _ => {}
-        }
     }
     /// `/dh <args>`: changes a setting; the reply line, or `None` for an
     /// unknown command.
@@ -3060,9 +3048,9 @@ mod tests {
     #[test]
     fn settings_read_back_what_they_store() {
         let mut s = Settings::default();
-        s.click(1);
-        s.click(2);
-        s.click(5);
+        s.command(&["distance", "512"]);
+        s.command(&["quality", "high"]);
+        s.command(&["debug", "on"]);
         let stored: std::collections::HashMap<_, _> = s.stored().into_iter().collect();
         let read = Settings::read(|k| stored.get(k).cloned());
         assert_eq!(read, s);

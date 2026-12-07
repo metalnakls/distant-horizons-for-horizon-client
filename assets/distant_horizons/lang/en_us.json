@@ -1,0 +1,18 @@
+{
+  "distant_horizons.enabled": "Distant Horizons",
+  "distant_horizons.distance": "LOD render distance",
+  "distant_horizons.distance.64": "64 chunks",
+  "distant_horizons.distance.128": "128 chunks",
+  "distant_horizons.distance.256": "256 chunks",
+  "distant_horizons.distance.512": "512 chunks",
+  "distant_horizons.distance.1024": "1024 chunks",
+  "distant_horizons.quality": "Horizontal quality",
+  "distant_horizons.quality.lowest": "Lowest",
+  "distant_horizons.quality.low": "Low",
+  "distant_horizons.quality.medium": "Medium",
+  "distant_horizons.quality.high": "High",
+  "distant_horizons.quality.extreme": "Extreme",
+  "distant_horizons.generation": "Distant generation",
+  "distant_horizons.cave_culling": "Cave culling",
+  "distant_horizons.debug": "Debug detail colors"
+}

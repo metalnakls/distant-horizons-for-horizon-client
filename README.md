@@ -2,10 +2,10 @@
 
 [Distant Horizons](https://gitlab.com/distant-horizons-team/distant-horizons)' level-of-detail terrain, ported to
 Rust for the game client of [Horizon](https://github.com/horizon-rust/horizon), the Rust rewrite of Minecraft: Java
-Edition 26.3. It is a native mod: a [horizon-mixins](https://github.com/horizon-rust/horizon-mixins) bundle that the
-Horizon launcher builds into the game, like Horizon's official native mods.
+Edition 26.3. This native mod builds against Horizon's prebuilt SDK and uses
+[horizon-mixins](https://github.com/horizon-rust/horizon-mixins) to connect the terrain engine to the client.
 
-Not made or endorsed by the Distant Horizons team or the Horizon project. Experimental: version 0.1.0.
+This checkout is an experimental port of PR #6 to the November 22 nightly.
 
 ![Badlands and mesas reaching to mountains on the horizon, drawn by Distant Horizons for Horizon Client](docs/screenshots/badlands-horizon.jpg)
 
@@ -31,44 +31,23 @@ The world past your render distance, drawn as Distant Horizons draws it:
 - Drawn by Horizon's far-terrain renderer with each block's own texture (mipmaps give the averaged colour Distant
   Horizons computes for far terrain), tinted by biome; the game's own chunks are cut out of the LODs.
 
-## Install
+## Build and test
 
-A native mod is Rust source the launcher compiles into a game of its own, so it can't be dropped into a folder
-like a WebAssembly `.hmod` mod: the installer does the steps for you.
+The mod pins Minecraft 26.3, Horizon `f1bb66f` (November 22, 2026), and Horizon Mixins
+`e59da9094f0c` in [horizon-mod.toml](horizon-mod.toml).
 
-**With the installer (macOS, Linux):** download `distant-horizons-for-horizon-client-<version>.zip` from
-[Releases](https://github.com/denizsahin7744/distant-horizons-for-horizon-client/releases), unzip it and run
-`install.command` (macOS: double-click; the first time, right-click > Open) or `./install.sh` (Linux). It finds
-the Horizon launcher, installs and prepares the Nightly the mod is pinned to if needed, adds the native mods
-already turned on in your "Native mods" instance, asks you to confirm, and builds. Then play "Native mods".
-You need the launcher signed in with an account that owns Minecraft: Java Edition.
+Build from this checkout with a compatible Horizon launcher and an isolated instance prepared for that nightly:
 
-**By hand (any system, Windows included):** you need the Horizon launcher, the Nightly of 2026-10-29
-(`d009ebd`) installed and prepared, Python 3 and this repository.
+```sh
+horizon-launcher native-build . --version <prepared-version> --instance <test-instance> --trust-native-code
+```
 
-1. Make the set of native mods to build: this one, and any others (their `.hnmod` files from an instance's
-   `horizon-native-mods/` folder, or bundle folders):
+Set `HORIZON_SDK_BASE=https://dl.playhorizon.dev` if you need the official SDK mirror. For a separate launcher
+data tree, set `HORIZON_LAUNCHER_HOME` and `HORIZON_HOME` to test directories before preparing the base game.
+The build selects the result in that test instance.
 
-   ```sh
-   python3 tools/horizon.py set --with ~/Library/Application\ Support/horizon/instances/native-mods/horizon-native-mods
-   ```
-
-   This writes `target/native-set/`. An instance's own build (`native-build` without a folder) takes only the
-   native mods its Mods page installed, so a mod copied in by hand is left out without a word: name the set.
-2. Build it, after reading the mods' source (they run with your rights):
-
-   ```sh
-   horizon-launcher native-build target/native-set --instance native-mods \
-     --version nightly-2026-10-29-d009ebd --trust-native-code
-   ```
-
-   On macOS the launcher is `/Applications/Horizon.app/Contents/MacOS/horizon-launcher`. The first build
-   downloads the launcher's own Rust and takes 10 to 30 minutes; later ones a few. `--version` names a prepared
-   version; if it says one is "not prepared", pass the `d009ebd` Nightly as here.
-3. Play the "Native mods" instance. Options > Mods lists Distant Horizons; `/dh` in chat shows its status. Far
-   terrain fills in over the first minutes in a new world, and loads from disk after.
-
-WebAssembly mods (Mod Menu...) keep working beside it, from the instance's `horizon-mods/` folder.
+With the matching SDK source in `.horizon/sdk/api`, run `cargo test --locked` for the terrain core.
+The October validation and tools describe the legacy bundle at the PR #6 base.
 
 ## Use it
 
@@ -94,11 +73,10 @@ is on, and says so in chat once.
 
 | File | What it is |
 |---|---|
-| `mixins/distant_horizons/runtime.rs` | The Distant Horizons core in Rust, knowing nothing of Horizon; also this crate's library, for its tests. Added to the game as `game::distant_horizons` |
-| `mixins/distant_horizons/bridge.rs` | Horizon's side: block table, chunk and generator adapters, meshes in Horizon's far-terrain format, the session per world. Added as `game::distant_horizons_bridge` |
-| `mixins/distant_horizons/*.rs` (others) | One small helper per hook |
-| `mixins/distant_horizons/horizon-mixin.toml` | The bundle: two modules, seven HEAD hooks on Horizon's native hook points, and one RETURN hook on `Game::terrain_distance`, so the renderer's range, depth and fog reach the LODs |
-| `tools/horizon.py` | Apply on the pinned Horizon, check, test inside the game, build, package the `.hnmod` |
+| `src/runtime.rs` | Distant Horizons terrain generation, storage and meshing, independent of Horizon |
+| `src/bridge.rs` | Chunk and generator adapters, render uploads and per-world session lifecycle |
+| `src/lib.rs` | SDK entry point and the settings shown in Options > Mods |
+| `horizon-mod.toml` and `src/mixins/` | SDK pins and the hooks that run the adapter |
 
 What was ported, Java class by class:
 
@@ -132,44 +110,11 @@ Where it differs from Distant Horizons, and why:
   server-side generation, the API, beacons and clouds, its config screens (replaced by the settings page and `/dh`),
   and vertical-quality reduction.
 
-## Build and test
-
-```sh
-cargo test                                                     # the core: 14 tests
-cargo clippy --all-targets -- -D warnings
-python3 tools/horizon.py check --horizon ../horizon            # apply on the pinned Horizon, cargo check the game
-python3 tools/horizon.py test --horizon ../horizon             # the same tests inside the game's test binary
-python3 tools/horizon.py build --horizon ../horizon            # the game with the mod (fast profile)
-python3 tools/horizon.py build --horizon ../horizon --with ../horizon-mods/native   # ... with other native mods in
-python3 tools/horizon.py package                               # target/distant_horizons-0.1.0.hnmod
-```
-
-`--horizon` is a Horizon clone holding the pinned commit (without it the commit is downloaded from GitHub). The
-built game needs resources prepared from your own Minecraft 26.3:
-
-```sh
-./target/cargo/fast/horizon-client --resources /path/to/.local/horizon-client/26.3
-```
-
-`python3 tools/proof.py --resources PATH` drives that game with `horizon-ctl` on fresh temporary folders and
-checks the mod end to end (Options > Mods, sections drawn, the view with it on and off, files saved).
-
-## Tested on
-
-Developed and tested on a **MacBook Pro with an Apple M5 chip, 16 GB of memory and 1 TB of storage**, on macOS
-with Metal. The frame rates in the screenshots and in [VALIDATION.md](VALIDATION.md) are from that machine. Linux
-and Windows builds of Horizon should work the same way, but have not been tried.
-
 ## Compatibility
 
-Pinned to Horizon `d009ebd` (the Nightly of 2026-10-29) and horizon-mixins `0d6b103` (`compatibility.json`). That
-Horizon still has the WebAssembly mods' runtime, so `.hmod` mods run beside it, and Horizon's official native mods
-(Minimap, Zoom, FPS Counter, Keystrokes, Recipes, Coordinates HUD) build into the same game: all of them were
-checked together in a running game.
-
-Unlike those official mods it reads the game's chunks, world generator and renderer and hooks `terrain_distance`,
-which are not stable hook points, so it is pinned rather than built on any Horizon: a newer Nightly needs it
-re-pinned and checked (`bridge.rs` is where changes would go).
+This build uses Horizon's far-terrain renderer and is pinned to the engine revision above.
+The build is verified on Apple silicon. The October screenshots show the earlier port.
+See [VALIDATION.md](VALIDATION.md) for the checks on each revision.
 
 Ported from Distant Horizons at `bbf57309` (core `7548006a`).
 
