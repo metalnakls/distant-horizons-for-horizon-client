@@ -52,3 +52,13 @@ pub fn set_surface_query(query:Option<SurfaceQuery>) {
     #[cfg(not(feature = "living_horizon"))]
     let _ = query;
 }
+
+/// Publish asynchronous sight checks only when Living Horizon is installed.
+pub type SightJob = std::thread::JoinHandle<Vec<Option<bool>>>;
+pub type SightQuery = fn(&std::path::Path,&str,bool,[f64;3],Vec<[f64;3]>,f64,f64)->Option<SightJob>;
+pub fn set_sight_query(query:Option<SightQuery>) {
+    #[cfg(feature = "living_horizon")]
+    living_horizon::set_sight_query(query);
+    #[cfg(not(feature = "living_horizon"))]
+    let _ = query;
+}

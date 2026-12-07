@@ -409,6 +409,38 @@ pub fn exposed_surface(source:&FullDataSource,blocks:&BlockTable,min_y:i32,x:i32
     None
 }
 
+/// Whether the exact visited column has opaque terrain at a world height.
+/// Missing sections, unknown mappings and uncovered vertical spans are unknown.
+pub fn opaque_at(source:&FullDataSource,blocks:&BlockTable,min_y:i32,x:i32,y:i32,z:i32)->Option<bool> {
+    if source.pos!=pos::containing_block(pos::SECTION_BLOCK_DETAIL_LEVEL,x,z) {return None;}
+    let (rx,rz)=(x.rem_euclid(pos::WIDTH),z.rem_euclid(pos::WIDTH));
+    if source.gen_steps[index(rx,rz)]!=gen_step::LIGHT {return None;}
+    let relative=y.checked_sub(min_y)?;
+    for &point in source.column(rx,rz) {
+        if relative<full_point::bottom_y(point) || relative>=full_point::top_y(point) {continue;}
+        let id=full_point::id(point);if id as usize>=source.mapping.len(){return None;}
+        let state=source.mapping.state(id);if state as usize>=blocks.states.len(){return None;}
+        let block=blocks.get(state);return Some(!block.air && block.opacity==16);
+    }
+    None
+}
+
+/// Trace every voxel crossed by a bounded ray segment. Missing terrain is
+/// unknown, never assumed transparent. Distances are measured along the ray.
+pub fn clear_segment(eye:[f64;3],target:[f64;3],start:f64,end_margin:f64,mut opaque:impl FnMut(i32,i32,i32)->Option<bool>)->Option<bool> {
+    if !eye.iter().chain(target.iter()).all(|n|n.is_finite()) || !start.is_finite() || !end_margin.is_finite() || start<0. || end_margin<0. {return None;}
+    let delta=[target[0]-eye[0],target[1]-eye[1],target[2]-eye[2]];let length=(delta.iter().map(|n|n*n).sum::<f64>()).sqrt();
+    if !length.is_finite() || length>4096. {return None;}let end=length-end_margin;if end<=start{return Some(true);}
+    let direction=delta.map(|n|n/length);let from=std::array::from_fn::<_,3,_>(|i|eye[i]+direction[i]*start);
+    if from.iter().any(|v|*v<i32::MIN as f64+1. || *v>i32::MAX as f64-1.) {return None;}
+    let mut cell=from.map(|v|v.floor() as i32);let step=direction.map(|v|if v>0. {1} else if v<0. {-1} else {0});
+    let mut next=std::array::from_fn::<_,3,_>(|i| if step[i]==0 {f64::INFINITY} else {let boundary=if step[i]>0 {f64::from(cell[i])+1.} else {f64::from(cell[i])}; (boundary-from[i])/direction[i]});
+    let increments=direction.map(|v|if v==0. {f64::INFINITY}else{1./v.abs()});let max=end-start;
+    loop {if opaque(cell[0],cell[1],cell[2])? {return Some(false);}let advance=next[0].min(next[1]).min(next[2]);if advance>max || !advance.is_finite(){return Some(true);}
+        for i in 0..3 {if next[i]<=advance+1e-12 {cell[i]=cell[i].checked_add(step[i])?;next[i]+=increments[i];}}
+    }
+}
+
 /// `FullDataSourceV2.relativePosToIndex`.
 pub fn index(x: i32, z: i32) -> usize {
     debug_assert!((0..pos::WIDTH).contains(&x) && (0..pos::WIDTH).contains(&z));
@@ -2159,6 +2191,29 @@ pub mod engine {
             super::exposed_surface(&source,self.shared.host.blocks(),self.shared.host.build_height().0,x,z)
         }
 
+        /// Check a bounded group of far-terrain rays off the render thread.
+        /// The worker snapshots each needed full-resolution section at most once;
+        /// unavailable columns or a stopped session yield unknown, never clear.
+        pub fn sight_batch(&self,eye:[f64;3],targets:Vec<[f64;3]>,start:f64,margin:f64)->std::io::Result<JoinHandle<Vec<Option<bool>>>> {
+            if targets.len()>96 || !start.is_finite() || start<0. || !margin.is_finite() || margin<0. {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,"invalid sight batch"));
+            }
+            let shared=self.shared.clone();
+            std::thread::Builder::new().name("Distant Horizons sight".into()).spawn(move || {
+                let mut sections:HashMap<i64,Option<Arc<FullDataSource>>>=HashMap::new();
+                let min_y=shared.host.build_height().0;let blocks=shared.host.blocks();
+                targets.into_iter().map(|target| {
+                    if shared.stop.load(Ordering::Relaxed){return None;}
+                    super::clear_segment(eye,target,start,margin,|x,y,z| {
+                        if shared.stop.load(Ordering::Relaxed){return None;}
+                        let key=pos::containing_block(pos::SECTION_BLOCK_DETAIL_LEVEL,x,z);
+                        if !sections.contains_key(&key) {let section=shared.store.lock().ok()?.sections.get(&key).cloned();sections.insert(key,section);}
+                        super::opaque_at(sections.get(&key)?.as_deref()?,blocks,min_y,x,y,z)
+                    })
+                }).collect()
+            })
+        }
+
         /// `dir`: where the sections are kept (none: in memory only).
         pub fn new(host: H, dir: Option<PathBuf>, fingerprint: u64, settings: WorkSettings, threads: usize) -> Self {
             let shared = Arc::new(Shared {
@@ -2823,6 +2878,35 @@ mod tests {
         assert_eq!(exposed_surface(&source,&blocks(),-64,-1,-65),None);
     }
 
+    #[test]
+    fn opaque_query_distinguishes_sky_hills_and_unknown_columns() {
+        let mut source=FullDataSource::empty(pos::containing_block(6,-1,-65));
+        let air=source.mapping.add_if_not_present(0,AIR);let stone=source.mapping.add_if_not_present(0,STONE);let water=source.mapping.add_if_not_present(0,WATER);
+        let point=|id,height,bottom|full_point::encode(id,height,bottom,0,15).unwrap();
+        source.set_column(63,63,vec![point(air,8,134),point(stone,5,129)],gen_step::LIGHT);
+        assert_eq!(opaque_at(&source,&blocks(),-64,-1,70,-65),Some(false));
+        assert_eq!(opaque_at(&source,&blocks(),-64,-1,69,-65),Some(true));
+        assert_eq!(opaque_at(&source,&blocks(),-64,-1,75,-65),Some(false));
+        assert_eq!(opaque_at(&source,&blocks(),-64,-1,78,-65),None);
+        assert_eq!(opaque_at(&source,&blocks(),-64,-2,69,-65),None);
+        source.set_column(63,63,vec![point(water,8,134),point(stone,5,129)],gen_step::LIGHT);
+        assert_eq!(opaque_at(&source,&blocks(),-64,-1,70,-65),Some(false));
+        source.set_column(63,63,vec![point(air,8,134),point(stone,5,129)],gen_step::SURFACE);
+        assert_eq!(opaque_at(&source,&blocks(),-64,-1,69,-65),None);
+    }
+
+    #[test]
+    fn sight_stops_at_opaque_terrain_and_rejects_missing_data() {
+        let eye=[0.,70.,0.];let target=[20.,70.,0.];
+        assert_eq!(clear_segment(eye,target,2.,1.,|x,_,_|Some(x==10)),Some(false));
+        assert_eq!(clear_segment(eye,target,2.,1.,|_,_,_|Some(false)),Some(true));
+        assert_eq!(clear_segment(eye,target,2.,1.,|x,_,_|if x==10 {None}else{Some(false)}),None);
+        assert_eq!(clear_segment(eye,target,2.,1.,|x,_,_|Some(x==0 || x==20)),Some(true));
+        // The ray passes very briefly through x=1,z=0 before crossing z=1.
+        assert_eq!(clear_segment([0.1,70.,0.89],[2.9,70.,1.21],0.,0.,|x,_,z|Some(x==1 && z==0)),Some(false));
+        assert_eq!(clear_segment([f64::NAN,0.,0.],target,2.,1.,|_,_,_|Some(false)),None);
+    }
+
     /// A chunk of stone up to `height(x, z)` (exclusive), grass on top.
     struct FlatChunk {
         x: i32,
@@ -3277,6 +3361,15 @@ mod tests {
         fn mesh(&self, _: i64, _: &FullDataSource, quads: &[Quad], _: bool) -> usize {
             quads.len()
         }
+    }
+
+    #[test]
+    fn sight_batches_are_bounded_and_unknown_when_sections_are_missing() {
+        let settings=engine::WorkSettings{render:RenderSettings{cave_culling:true,cave_culling_height:60,min_y:-64},generation:false,debug:false};
+        let engine=engine::Engine::new(FakeHost{blocks:blocks()},None,1,settings,0);
+        assert_eq!(engine.sight_batch([0.,70.,0.],vec![[20.,70.,0.]],2.,1.).unwrap().join().unwrap(),vec![None]);
+        assert!(engine.sight_batch([0.,70.,0.],vec![[20.,70.,0.];97],2.,1.).is_err());
+        assert!(engine.sight_batch([0.,70.,0.],vec![],f64::NAN,1.).is_err());
     }
 
     #[test]
