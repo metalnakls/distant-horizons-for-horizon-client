@@ -71,3 +71,12 @@ pub fn set_water_query(query:Option<WaterQuery>) {
     #[cfg(not(feature = "living_horizon"))]
     let _ = query;
 }
+
+/// Publish exposed water and its biome only when Living Horizon is installed.
+pub type WaterBiomeQuery = fn(&std::path::Path,&str,bool,i32,i32)->Option<(u32,i32,u16)>;
+pub fn set_water_biome_query(query:Option<WaterBiomeQuery>) {
+    #[cfg(feature = "living_horizon")]
+    living_horizon::set_water_biome_query(query);
+    #[cfg(not(feature = "living_horizon"))]
+    let _ = query;
+}

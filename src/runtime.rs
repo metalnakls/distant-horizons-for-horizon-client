@@ -411,16 +411,20 @@ pub fn exposed_surface(source:&FullDataSource,blocks:&BlockTable,min_y:i32,x:i32
 
 /// Topmost exposed liquid in a full-resolution visited column.
 /// Unknown columns and liquid beneath solid cover do not count as open water.
-pub fn exposed_water(source:&FullDataSource,blocks:&BlockTable,min_y:i32,x:i32,z:i32)->Option<(u32,i32)> {
+pub fn exposed_water_biome(source:&FullDataSource,blocks:&BlockTable,min_y:i32,x:i32,z:i32)->Option<(u32,i32,u16)> {
     if source.pos!=pos::containing_block(pos::SECTION_BLOCK_DETAIL_LEVEL,x,z) {return None;}
     let (rx,rz)=(x.rem_euclid(pos::WIDTH),z.rem_euclid(pos::WIDTH));
     if source.gen_steps[index(rx,rz)]!=gen_step::LIGHT {return None;}
     for &point in source.column(rx,rz) {let id=full_point::id(point);if id as usize>=source.mapping.len(){return None;}
         let state=source.mapping.state(id);if state as usize>=blocks.states.len(){return None;}let block=blocks.get(state);
         if block.air {continue;}if !block.liquid || full_point::height(point)<=0 {return None;}
-        return Some((state,min_y.checked_add(full_point::top_y(point))?));
+        return Some((state,min_y.checked_add(full_point::top_y(point))?,source.mapping.get(id).0));
     }None
 }
+
+
+/// The original water-only view for callers that do not need the biome.
+pub fn exposed_water(source:&FullDataSource,blocks:&BlockTable,min_y:i32,x:i32,z:i32)->Option<(u32,i32)> {exposed_water_biome(source,blocks,min_y,x,z).map(|(state,top,_)|(state,top))}
 
 /// Whether the exact visited column has opaque terrain at a world height.
 /// Missing sections, unknown mappings and uncovered vertical spans are unknown.
@@ -2211,6 +2215,13 @@ pub mod engine {
             super::exposed_water(&source,self.shared.host.blocks(),self.shared.host.build_height().0,x,z)
         }
 
+        /// Exposed liquid and biome from the same exact visited column.
+        pub fn exposed_water_biome(&self,x:i32,z:i32)->Option<(u32,i32,u16)> {
+            let key=pos::containing_block(pos::SECTION_BLOCK_DETAIL_LEVEL,x,z);
+            let source=self.shared.store.lock().ok()?.sections.get(&key)?.clone();
+            super::exposed_water_biome(&source,self.shared.host.blocks(),self.shared.host.build_height().0,x,z)
+        }
+
         /// Check a bounded group of far-terrain rays off the render thread.
         /// The worker snapshots each needed full-resolution section at most once;
         /// unavailable columns or a stopped session yield unknown, never clear.
@@ -2905,6 +2916,10 @@ mod tests {
         let point=|id,height,bottom|full_point::encode(id,height,bottom,0,15).unwrap();
         source.set_column(63,63,vec![point(air,8,134),point(water,5,129),point(stone,4,125)],gen_step::LIGHT);
         assert_eq!(exposed_water(&source,&blocks(),-64,-1,-65),Some((WATER,70)));
+        assert_eq!(exposed_water_biome(&source,&blocks(),-64,-1,-65),Some((WATER,70,0)));
+        let ocean=source.mapping.add_if_not_present(7,WATER);
+        source.set_column(63,63,vec![point(air,8,134),point(ocean,5,129)],gen_step::LIGHT);
+        assert_eq!(exposed_water_biome(&source,&blocks(),-64,-1,-65),Some((WATER,70,7)));
         source.set_column(63,63,vec![point(air,8,136),point(stone,2,134),point(water,5,129)],gen_step::LIGHT);
         assert_eq!(exposed_water(&source,&blocks(),-64,-1,-65),None);
         source.set_column(63,63,vec![point(air,8,134),point(water,5,129)],gen_step::SURFACE);
