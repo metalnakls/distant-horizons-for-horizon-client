@@ -258,11 +258,12 @@ impl HorizonHost {
         for slot in &mut faces {
             let Some(face) = matching.next() else { break };
             *slot = Some(Style {
-                layer: face.layer as u16 | if leaves { OPAQUE_LAYER } else { 0 },
+                layer: face.layer as u16 | if leaves || face.opaque { OPAQUE_LAYER } else { 0 },
                 tint: if face.quad.tint_index >= 0 { tint } else { Tint::None },
                 translucent: face.translucent && !leaves,
             });
-            // Grass's tinted side overlay must follow its untinted base.
+            // Preserve opaque coverage on grass sides. The tinted overlay
+            // still uses its own alpha and must not mask out the base.
             if name != "minecraft:grass_block" || matches!(direction, Direction::Up | Direction::Down) {
                 break;
             }
@@ -273,7 +274,7 @@ impl HorizonHost {
             && let Some(face) = models.iter().flatten().flat_map(|(_, model)| &model.faces).next()
         {
             faces[0] = Some(Style {
-                layer: face.layer as u16 | if leaves { OPAQUE_LAYER } else { 0 },
+                layer: face.layer as u16 | if leaves || face.opaque { OPAQUE_LAYER } else { 0 },
                 tint: if face.quad.tint_index >= 0 { tint } else { Tint::None },
                 translucent: face.translucent && !leaves,
             });
@@ -336,7 +337,7 @@ impl Host for HorizonHost {
                 emit(&mut mesh, face, [q.u0, q.v0, q.u1, q.v1].map(|v| v as f32));
             }
         }
-        mesh.sort_solid();
+        mesh.sort_solid_for_lod();
         mesh
     }
 }
