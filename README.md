@@ -13,6 +13,8 @@ This checkout is an experimental port of PR #6 to the November 22 nightly.
 
 ## What it does
 
+The terrain bridge announces a pause only when built-in LOD displaces an active Distant Horizons session in that world.
+
 The world past your render distance, drawn as Distant Horizons draws it:
 
 - **Built from the chunks you visit.** Each loaded chunk becomes Distant Horizons' full data (columns of runs:

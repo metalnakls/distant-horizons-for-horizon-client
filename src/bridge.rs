@@ -441,7 +441,6 @@ thread_local! {
     static SETTINGS: RefCell<Option<Settings>> = const { RefCell::new(None) };
     /// The LOD render distance in chunks while a session runs, else 0.
     static RADIUS: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
-    static NOTICE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn settings(game: &Game<'_>) -> Settings {
@@ -543,6 +542,20 @@ pub(super) fn yield_to_builtin(game: &mut Game<'_>) {
 
 /// End the session and release its queued and resident tiles.
 fn stop(game: &mut Game<'_>, session: Session) {
+    // Both handoff paths take SESSION before calling stop. Only an actual
+    // takeover of the running session should announce a pause.
+    if game.lod_distance() > 0
+        && game.on(dh::ID)
+        && settings(game).enabled
+        && game.title.is_none()
+        && game.player.is_some()
+        && game.renderer.is_some()
+        && session.key.root == game.save.root
+        && session.key.dimension == game.dim.id()
+        && session.key.remote == (game.remote.is_some() && game.integrated.is_none())
+    {
+        game.native_chat("Distant Horizons is paused while Video Settings > LOD Distance is on.");
+    }
     distant_horizons_for_horizon_client::set_ground_query(None);
     distant_horizons_for_horizon_client::set_surface_query(None);
     distant_horizons_for_horizon_client::set_water_query(None);
@@ -617,10 +630,6 @@ pub(super) fn frame(game: &mut Game<'_>) {
     // Horizon's own far terrain (Video Settings > LOD Distance) draws in the
     // same place: Distant Horizons waits while it is on.
     let builtin = game.lod_distance() > 0;
-    if builtin && in_world && settings.enabled && !NOTICE.get() {
-        NOTICE.set(true);
-        game.native_chat("Distant Horizons is paused while Video Settings > LOD Distance is on.");
-    }
     let active = game.on(dh::ID) && settings.enabled && in_world && !builtin;
     let key = WorldKey {
         root: game.save.root.clone(),
