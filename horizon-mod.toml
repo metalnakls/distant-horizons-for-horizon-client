@@ -68,6 +68,6 @@ bindings = [{ name = "mod_id", ty = "&str", value = "mod_id" }]
 [[native.mixin]]
 id = "builtin_lod"
 kind = "HEAD"
-target = "horizon_client::game::world_update::Game<'_>::prepare_lod"
+target = "horizon_client::game::remote::Game<'_>::poll_remote"
 helper = "src/mixins/builtin_lod.rs"
 bindings = [{ name = "game", ty = "&mut Game<'_>", value = "&mut *self" }]
