@@ -2,10 +2,10 @@
 
 [Distant Horizons](https://gitlab.com/distant-horizons-team/distant-horizons)' level-of-detail terrain, ported to
 Rust for the game client of [Horizon](https://github.com/horizon-rust/horizon), the Rust rewrite of Minecraft: Java
-Edition 26.3. This native mod builds against Horizon's prebuilt SDK and uses
+Edition 26.4.1. This native mod builds against Horizon's prebuilt SDK and uses
 [horizon-mixins](https://github.com/horizon-rust/horizon-mixins) to connect the terrain engine to the client.
 
-This checkout is an experimental port of PR #6 to the November 22 nightly.
+This checkout extends the experimental port of PR #6.
 
 ![Badlands and mesas reaching to mountains on the horizon, drawn by Distant Horizons for Horizon Client](docs/screenshots/badlands-horizon.jpg)
 
@@ -23,6 +23,10 @@ The world past your render distance, drawn as Distant Horizons draws it:
 - **Distant generation.** In single player and as a LAN host, sections you haven't visited are sampled from the
   world generator, one column per data point, at the section's own detail level. Visited chunks always replace
   generated data (generation steps, as in Distant Horizons).
+- **Multiplayer.** With distant generation enabled the standalone renderer also reads server sections
+  through the SDK's Java DH protocol 17 connection. It requests complete sections when the server
+  allows generation. Sync-only servers can still share the terrain they have. On servers without
+  DH the mod draws only chunks you have visited in this session.
 - **Detail drops with distance** by Distant Horizons' rule: `log(distance / unit) / log(base)`, with its five
   horizontal-quality presets.
 - **Kept on disk**, per world and dimension, in `<world>/data/DistantHorizons/<dimension>/`, so a world loads its
@@ -35,8 +39,7 @@ The world past your render distance, drawn as Distant Horizons draws it:
 
 ## Build and test
 
-The mod pins Minecraft 26.3, Horizon `f1bb66f` (November 22, 2026), and Horizon Mixins
-`e59da9094f0c` in [horizon-mod.toml](horizon-mod.toml).
+The game, Horizon SDK and mixin revisions are pinned in [horizon-mod.toml](horizon-mod.toml).
 
 Build from this checkout with a compatible Horizon launcher and an isolated instance prepared for that nightly:
 
@@ -68,8 +71,9 @@ In chat, `/dh` shows the status; `/dh distance 512`, `/dh quality high`, `/dh ge
 `/dh debug on`, `/dh on|off`, `/dh save` and `/dh clear` (forget the LODs; they are made again). Tab completes
 them, as it does the game's own commands.
 
-Horizon's own far terrain (Video Settings > LOD Distance) draws in the same place: Distant Horizons waits while it
-is on, and says so in chat once.
+Set Video Settings > LOD Distance to Off to use the standalone renderer. Check `/dh` for
+`generator server` on a compatible server. With LOD Distance on, Horizon draws the terrain instead.
+It can use the same Java DH data. The standalone renderer waits and reports the change once.
 
 ## How it is made
 
