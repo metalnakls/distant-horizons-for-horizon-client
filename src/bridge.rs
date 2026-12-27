@@ -593,8 +593,59 @@ fn start(game: &mut Game<'_>, key: WorldKey, settings: &Settings) -> Session {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+enum ServerMode {
+    #[default]
+    Initial,
+    Complete { distance: u32 },
+    SyncOnly,
+}
+
+thread_local! {
+    static SERVER_MODE: std::cell::Cell<ServerMode> = const { std::cell::Cell::new(ServerMode::Initial) };
+}
+
+pub(super) fn reset_server() {
+    SERVER_MODE.set(ServerMode::Initial);
+}
+
+/// Negotiate only after the SDK has a matching DH offer and level key.
+/// Both the built-in renderer and this mod read the same transport. A
+/// server offering sync alone keeps that path if generation is unavailable.
+fn server_preferences(game: &Game<'_>) {
+    use horizon_protocol::packets::{custom_payload::CustomPayload, play::Serverbound};
+    let Some(remote) = &game.remote else {
+        reset_server();
+        return;
+    };
+    if game.integrated.is_some() || remote.far_terrain.is_some() {
+        return;
+    }
+    let limit = remote.session.java_dh_distance(&remote.level);
+    let config = settings(game);
+    let active = game.on(dh::ID) && config.enabled && config.generation;
+    let distance = match game.java_dh_requested_distance() {
+        0 => config.radius_chunks() as u32,
+        other => other,
+    };
+    let (next, sync) = match SERVER_MODE.get() {
+        ServerMode::Complete { .. } if !active => (ServerMode::Initial, true),
+        ServerMode::Complete { .. } if limit.is_none() => (ServerMode::SyncOnly, true),
+        ServerMode::Complete { distance: previous } if previous == distance => return,
+        ServerMode::SyncOnly => return,
+        _ if active && limit.is_some() => (ServerMode::Complete { distance }, false),
+        _ => return,
+    };
+    SERVER_MODE.set(next);
+    game.send(Serverbound::CustomPayload(CustomPayload {
+        channel: "distant_horizons:msg".into(),
+        data: dh::server_preferences(if sync { 2048 } else { distance }, sync),
+    }));
+}
+
 /// Release the shared far-terrain renderer before Horizon starts using it.
 pub(super) fn yield_to_builtin(game: &mut Game<'_>) {
+    server_preferences(game);
     if game.lod_distance() > 0
         && let Some(session) = SESSION.take()
     {
@@ -711,7 +762,9 @@ pub(super) fn frame(game: &mut Game<'_>) {
         remote: game.remote.is_some() && game.integrated.is_none(),
         server_distance: if active { server_distance(game, settings) } else { None },
     };
-    let radius = settings.radius_chunks().min(key.server_distance.unwrap_or(u32::MAX).min(i32::MAX as u32) as i32);
+    let radius = key.server_distance.map_or(settings.radius_chunks(), |limit| {
+        limit.min(settings.radius_chunks() as u32) as i32
+    });
     let mut session = SESSION.take();
     if let Some(s) = session.take_if(|s| !active || s.key != key) {
         stop(game, s);

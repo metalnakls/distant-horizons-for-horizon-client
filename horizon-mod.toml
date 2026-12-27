@@ -78,3 +78,9 @@ kind = "HEAD"
 target = "horizon_client::game::world_update::Game<'_>::clear_lod"
 helper = "src/mixins/clear_remote.rs"
 bindings = [{ name = "game", ty = "&mut Game<'_>", value = "&mut *self" }]
+
+[[native.mixin]]
+id = "disconnect"
+target = "horizon_client::game::native_hooks::client_services::Game<'_>::native_client_disconnecting"
+kind = "HEAD"
+helper = "src/mixins/disconnect.rs"

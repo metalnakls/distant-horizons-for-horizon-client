@@ -962,6 +962,26 @@ pub struct SampledRun {
     pub block: u8,
 }
 
+/// Protocol 17 session preferences. Sync returns partial rows too. The
+/// normal terrain request asks the server to finish those rows when allowed.
+/// Limits stay at the SDK's four requests. No real-time subscriptions.
+pub fn server_preferences(distance: u32, sync: bool) -> Vec<u8> {
+    let mut packet = Vec::with_capacity(43);
+    packet.extend(17u16.to_be_bytes());
+    packet.extend(4u16.to_be_bytes());
+    packet.push(0);
+    for n in [distance, 0, 0, 0, 4] {
+        packet.extend(n.to_be_bytes());
+    }
+    packet.push(0);
+    packet.extend(0u32.to_be_bytes());
+    packet.push(u8::from(sync));
+    for n in [if sync { distance } else { 0 }, 4, 0] {
+        packet.extend(n.to_be_bytes());
+    }
+    packet
+}
+
 /// SDK grids are row-major (z then x), both within and between 16² tiles.
 /// DH columns are x-major. Use section-relative coordinates even west of zero.
 pub fn grid_index(section: i64, x: i32, z: i32) -> usize {
