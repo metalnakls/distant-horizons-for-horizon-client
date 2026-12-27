@@ -10,7 +10,7 @@ use distant_horizons_for_horizon_client::runtime::{
 use horizon_assets::model::Direction;
 use horizon_client::{
     chunk::{Chunk, HEIGHT, MIN_Y},
-    lod::TileKey,
+    lod::{Column, TileKey},
     mesher::{OPAQUE_LAYER, SectionMesh, TerrainVertex},
     streaming::{LodSampler, LodSource, WorkerContext},
 };
@@ -143,12 +143,44 @@ impl ChunkView for LoadedChunk {
     }
 }
 
-/// Horizon's far-terrain sampler of the world generator.
-struct Sampler(Box<dyn LodSampler>);
+/// The local sampler accepts individual columns. The SDK's Java DH sampler
+/// only accepts 16 by 16 grids, backed by one cached 64 by 64 server section.
+struct Sampler {
+    inner: Box<dyn LodSampler>,
+    server: bool,
+    section: i64,
+    grids: Vec<Column>,
+}
 
 impl ColumnSampler for Sampler {
+    fn begin(&mut self, section: i64) -> bool {
+        if !self.server {
+            return true;
+        }
+        self.section = section;
+        self.grids.clear();
+        let stride = pos::data_width(section);
+        let (x, z) = (pos::min_corner_block_x(section), pos::min_corner_block_z(section));
+        for dz in (0..pos::WIDTH).step_by(16) {
+            for dx in (0..pos::WIDTH).step_by(16) {
+                let grid = self.inner.grid(x + dx * stride, z + dz * stride, stride, 16);
+                if grid.len() != 256 {
+                    return false;
+                }
+                self.grids.extend(grid);
+            }
+        }
+        true
+    }
+
     fn column(&mut self, x: i32, z: i32, out: &mut Vec<SampledRun>) {
-        let column = self.0.column(x, z);
+        let local;
+        let column = if self.server {
+            &self.grids[dh::grid_index(self.section, x, z)]
+        } else {
+            local = self.inner.column(x, z);
+            &local
+        };
         out.extend(column.spans.iter().map(|span| SampledRun {
             min: i32::from(span.min),
             max: i32::from(span.max),
@@ -184,6 +216,7 @@ struct HorizonHost {
     blocks: BlockTable,
     /// The world generator, once the game has one to give.
     source: Mutex<Option<Arc<dyn LodSource>>>,
+    server: bool,
     styles: Mutex<HashMap<(u32, u8), [Option<Style>; 2]>>,
 }
 
@@ -294,7 +327,12 @@ impl Host for HorizonHost {
     }
     fn sampler(&self) -> Option<Box<dyn ColumnSampler>> {
         let source = self.source.lock().unwrap().clone()?;
-        Some(Box::new(Sampler(LodSource::sampler(source))))
+        Some(Box::new(Sampler {
+            inner: source.sampler(),
+            server: self.server,
+            section: 0,
+            grids: Vec::new(),
+        }))
     }
     fn mesh(&self, section: i64, source: &FullDataSource, quads: &[Quad], debug: bool) -> SectionMesh {
         let mut mesh = SectionMesh::default();
@@ -420,6 +458,7 @@ struct WorldKey {
     root: PathBuf,
     dimension: &'static str,
     remote: bool,
+    server_distance: Option<u32>,
 }
 
 struct Session {
@@ -473,9 +512,30 @@ fn work_settings(game: &Game<'_>, settings: &Settings) -> WorkSettings {
     }
 }
 
-/// The world generator: on the single player server thread when there is
-/// one; a server the player joined has none here.
-fn generator(game: &Game<'_>) -> Option<Arc<dyn LodSource>> {
+/// Only request server data when this mod owns the renderer and the server
+/// has advertised DH. The SDK negotiates the level key and limits requests.
+fn server_distance(game: &Game<'_>, settings: Settings) -> Option<u32> {
+    if game.integrated.is_some() || !settings.generation {
+        return None;
+    }
+    let remote = game.remote.as_ref()?;
+    if remote.far_terrain.is_some() {
+        return None;
+    }
+    remote.session.send_java_dh_terrain(&remote.level, settings.radius_chunks() as u32);
+    remote.session.java_dh_distance(&remote.level)
+}
+
+fn generator(game: &Game<'_>, server: bool) -> Option<Arc<dyn LodSource>> {
+    if server {
+        let remote = game.remote.as_ref()?;
+        return remote.session.java_dh_terrain(
+            &remote.level,
+            game.pack.assets.registry,
+            game.res.biomes().index.clone(),
+            game.world.layout().min_y(),
+        );
+    }
     match &game.integrated {
         Some(server) => server.call(|g| g.streaming.lod_source()),
         None if game.remote.is_none() => Some(game.streaming.lod_source()),
@@ -487,9 +547,8 @@ fn start(game: &mut Game<'_>, key: WorldKey, settings: &Settings) -> Session {
     let facts = game.res.facts();
     let blocks = block_table(facts);
     let fingerprint = fingerprint(facts);
-    // The generator lives with the world: on the single player server
-    // thread when there is one. A server the player joined has none here.
-    let source = generator(game);
+    let server = key.server_distance.is_some();
+    let source = generator(game, server);
     // In single player the world's folder is the server's: the window's own
     // save folder is a placeholder.
     let root = match &game.integrated {
@@ -505,6 +564,7 @@ fn start(game: &mut Game<'_>, key: WorldKey, settings: &Settings) -> Session {
         context: game.pack.context.clone(),
         blocks,
         source: Mutex::new(source),
+        server,
         styles: Mutex::new(HashMap::new()),
     };
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -513,10 +573,11 @@ fn start(game: &mut Game<'_>, key: WorldKey, settings: &Settings) -> Session {
         dir.clone(),
         fingerprint,
         work_settings(game, settings),
-        dh::engine::worker_threads(cores),
+        if server { 4 } else { dh::engine::worker_threads(cores) },
     );
     match &dir {
         Some(dir) => log::info!("Distant Horizons: started, keeping LODs in {}", dir.display()),
+        None if server => log::info!("Distant Horizons: using server sections for {}", game.dim.id()),
         None => log::info!("Distant Horizons: started, keeping LODs in memory"),
     }
     Session {
@@ -543,6 +604,11 @@ pub(super) fn yield_to_builtin(game: &mut Game<'_>) {
 
 /// End the session and release its queued and resident tiles.
 fn stop(game: &mut Game<'_>, session: Session) {
+    // Wake the network samplers before joining the workers. No new requests
+    // are accepted for their epoch after cancellation.
+    if session.key.server_distance.is_some() && let Some(remote) = &game.remote {
+        remote.session.cancel_far_terrain();
+    }
     // Both handoff paths take SESSION before calling stop. Only an actual
     // takeover of the running session should announce a pause.
     if game.lod_distance() > 0
@@ -569,7 +635,14 @@ fn stop(game: &mut Game<'_>, session: Session) {
     RADIUS.set(0);
 }
 
-/// Once per client frame.
+/// A level-key or resource reload can invalidate the SDK sampler while the
+/// dimension and the address remain unchanged.
+pub(super) fn clear_remote(game: &mut Game<'_>) {
+    if let Some(session) = SESSION.with_borrow_mut(|s| s.take_if(|s| s.key.remote)) {
+        stop(game, session);
+    }
+}
+
 fn query_ground(
     root: &std::path::Path,
     dimension: &str,
@@ -636,7 +709,9 @@ pub(super) fn frame(game: &mut Game<'_>) {
         root: game.save.root.clone(),
         dimension: game.dim.id(),
         remote: game.remote.is_some() && game.integrated.is_none(),
+        server_distance: if active { server_distance(game, settings) } else { None },
     };
+    let radius = settings.radius_chunks().min(key.server_distance.unwrap_or(u32::MAX).min(i32::MAX as u32) as i32);
     let mut session = SESSION.take();
     if let Some(s) = session.take_if(|s| !active || s.key != key) {
         stop(game, s);
@@ -646,31 +721,35 @@ pub(super) fn frame(game: &mut Game<'_>) {
     }
     let mut session = session.unwrap_or_else(|| start(game, key, &settings));
     session.engine.set_settings(work_settings(game, &settings));
-    RADIUS.set(settings.radius_chunks());
+    RADIUS.set(radius);
     let host = session.engine.host();
     if settings.generation
+        && !session.key.remote
         && host.source.lock().unwrap().is_none()
         && session.last_generator.elapsed() > Duration::from_secs(2)
     {
         session.last_generator = Instant::now();
-        *host.source.lock().unwrap() = generator(game);
+        *host.source.lock().unwrap() = generator(game, false);
     }
     scan_chunks(game, &mut session);
     let Some(player) = game.native_player() else {
         SESSION.set(Some(session));
         return;
     };
-    let revision = game.world.chunks.membership_revision();
+    // A packet can arrive many frames before its mesh reaches the GPU.
+    // Leave the DH column visible up to the same publication point as Horizon.
+    let renderer = game.renderer.as_ref().unwrap();
+    let revision = renderer.lod_detail_revision();
     if session.near_revision != Some(revision) {
         session.near_revision = Some(revision);
-        session.loaded = game.world.chunks.keys().copied().collect();
+        session.loaded = renderer.lod_detail_columns().collect();
     }
     let near = Near {
         center: game.streaming.center,
         radius: game.streaming.radius,
         loaded: session.loaded.clone(),
     };
-    let plan = DetailPlan::new(settings.quality, settings.radius_chunks());
+    let plan = DetailPlan::new(settings.quality, radius);
     let (meshes, removed) = session.engine.update([player.x, player.z], plan, near);
     if let Some(renderer) = &mut game.renderer {
         let mut tiles = Vec::with_capacity(meshes.len());
@@ -791,11 +870,11 @@ pub(super) fn command(game: &mut Game<'_>, command: &str) -> bool {
             let session = SESSION.with_borrow(|s| {
                 s.as_ref().map(|s| {
                     let generator = s.engine.host().source.lock().unwrap().is_some();
-                    (s.engine.stats(), generator, s.dir.clone())
+                    (s.engine.stats(), generator, s.dir.clone(), s.key.server_distance)
                 })
             });
             match session {
-                Some((s, generator, dir)) => format!(
+                Some((s, generator, dir, server)) => format!(
                     "Distant Horizons {}: {} of {} sections drawn ({} faces), {} jobs queued, {} in memory, {} generated, {} chunks read; generator {}; near {} chunks around {:?}; LODs {}",
                     dh::VERSION,
                     s.shown,
@@ -805,7 +884,7 @@ pub(super) fn command(game: &mut Game<'_>, command: &str) -> bool {
                     s.loaded,
                     s.generated,
                     s.chunks,
-                    if generator { "on" } else { "none" },
+                    if server.is_some() { "server" } else if generator { "on" } else { "none" },
                     game.streaming.radius,
                     game.streaming.center,
                     if dir.is_some() {

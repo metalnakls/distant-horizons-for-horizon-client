@@ -962,9 +962,20 @@ pub struct SampledRun {
     pub block: u8,
 }
 
-/// The world generator, as far terrain samples it: one column at a time,
-/// without generating chunks. Runs come from the bottom up; gaps are air.
+/// SDK grids are row-major (z then x), both within and between 16² tiles.
+/// DH columns are x-major. Use section-relative coordinates even west of zero.
+pub fn grid_index(section: i64, x: i32, z: i32) -> usize {
+    let width = pos::data_width(section);
+    let u = (x - pos::min_corner_block_x(section)) / width;
+    let v = (z - pos::min_corner_block_z(section)) / width;
+    (((v / 16) * (pos::WIDTH / 16) + u / 16) * 256 + (v % 16) * 16 + u % 16) as usize
+}
+
+/// Runs come from the bottom up. Missing server replies are not air.
 pub trait ColumnSampler: Send {
+    fn begin(&mut self, _section: i64) -> bool {
+        true
+    }
     fn column(&mut self, x: i32, z: i32, out: &mut Vec<SampledRun>);
 }
 
@@ -1877,7 +1888,7 @@ pub struct Settings {
     pub distance: usize,
     pub quality: HorizontalQuality,
     /// Distant generation: sample the world generator for terrain not
-    /// visited yet (single player and LAN hosts only).
+    /// visited yet, or request it from a compatible DH server.
     pub generation: bool,
     pub cave_culling: bool,
     /// Tint each section by its detail level (`LodUtil.DEBUG_DETAIL_LEVEL_COLORS`).
@@ -2148,6 +2159,7 @@ pub mod engine {
         near: Mutex<Arc<Near>>,
         settings: Mutex<WorkSettings>,
         done: Mutex<Vec<Meshed<H::Mesh>>>,
+        retry: Mutex<HashMap<i64, Instant>>,
         stop: AtomicBool,
         generated: AtomicUsize,
         /// Each meshed section's face count.
@@ -2169,7 +2181,7 @@ pub mod engine {
         retiring: HashSet<i64>,
         /// Sections meshed with nothing to draw.
         blank: HashSet<i64>,
-        near_sections: HashMap<i64, usize>,
+        near_sections: HashMap<i64, Vec<(i32, i32)>>,
         last_save: Instant,
         /// Where the player was last, for the order of work.
         player: [f64; 2],
@@ -2269,6 +2281,7 @@ pub mod engine {
                 near: Mutex::new(Arc::new(Near::default())),
                 settings: Mutex::new(settings),
                 done: Mutex::new(Vec::new()),
+                retry: Mutex::new(HashMap::new()),
                 stop: AtomicBool::new(false),
                 generated: AtomicUsize::new(0),
                 chunks: AtomicUsize::new(0),
@@ -2359,6 +2372,18 @@ pub mod engine {
                 self.last_save = now;
                 push(&self.shared, Job::Save, i64::MAX);
             }
+            // The transport caches a negative response for 15 seconds. Revisit
+            // only missing sections still in view, even with the camera still.
+            self.shared.retry.lock().unwrap().retain(|s, at| {
+                if !self.wanted.contains(s) {
+                    return false;
+                }
+                if *at <= now {
+                    push(&self.shared, Job::Section(*s), 0);
+                    return false;
+                }
+                true
+            });
             let done = std::mem::take(&mut *self.shared.done.lock().unwrap());
             let mut meshes = Vec::with_capacity(done.len());
             for m in done {
@@ -2376,7 +2401,8 @@ pub mod engine {
             }
             // A retiring section goes once every wanted section over it has
             // its mesh in (or has nothing to draw): no holes meanwhile.
-            let ready = |s: &i64| self.shown.contains(s) || self.blank.contains(s);
+            let retry = self.shared.retry.lock().unwrap();
+            let ready = |s: &i64| self.shown.contains(s) || (self.blank.contains(s) && !retry.contains_key(s));
             let removed: Vec<i64> = self
                 .retiring
                 .iter()
@@ -2416,12 +2442,13 @@ pub mod engine {
                 if n > 64 {
                     continue;
                 }
-                let count = (0..n)
+                // Opposite edges can swap columns while the count stays equal.
+                let covered: Vec<_> = (0..n)
                     .flat_map(|dx| (0..n).map(move |dz| (dx, dz)))
                     .filter(|&(dx, dz)| near.covers(x0 + dx, z0 + dz))
-                    .count();
-                if count > 0 || self.near_sections.contains_key(&s) {
-                    near_sections.insert(s, count);
+                    .collect();
+                if !covered.is_empty() {
+                    near_sections.insert(s, covered);
                 }
             }
             // Workers skip sections no longer wanted: they must see these
@@ -2729,11 +2756,15 @@ pub mod engine {
         let mut changed = false;
         if let Some(generator) = generator {
             let (min_y, max_y) = shared.host.build_height();
-            let mut generated = FullDataSource::empty(s);
-            generated.gen_steps = updated.gen_steps.clone();
-            if generate_missing(&mut generated, generator, min_y, max_y) > 0 {
+            if !generator.begin(s) {
+                shared.retry.lock().unwrap().insert(s, Instant::now() + Duration::from_secs(16));
+                return;
+            }
+            // Generate into the existing columns. Copying just their generation
+            // steps into a blank source made the merge erase every visited run.
+            if generate_missing(&mut updated, generator, min_y, max_y) > 0 {
                 shared.generated.fetch_add(1, Ordering::Relaxed);
-                changed |= updated.update_from(&generated, blocks);
+                changed = true;
             }
         } else if let Some(parent) = parent {
             changed |= updated.update_from(&parent, blocks);
@@ -2745,8 +2776,13 @@ pub mod engine {
                 store.dirty.insert(s);
                 drop(store);
             } else {
-                // A chunk changed it meanwhile: merged into the newest.
+                // Only merge new columns. Never replace edits made during a fetch.
                 drop(store);
+                for (step, old) in updated.gen_steps.iter_mut().zip(&current.gen_steps) {
+                    if *old != gen_step::EMPTY {
+                        *step = gen_step::EMPTY;
+                    }
+                }
                 apply(shared, s, &updated);
             }
         }
@@ -3419,6 +3455,18 @@ mod tests {
         assert_eq!(engine.sight_batch([0.,70.,0.],vec![[20.,70.,0.]],2.,1.).unwrap().join().unwrap(),vec![None]);
         assert!(engine.sight_batch([0.,70.,0.],vec![[20.,70.,0.];97],2.,1.).is_err());
         assert!(engine.sight_batch([0.,70.,0.],vec![],f64::NAN,1.).is_err());
+    }
+
+    #[test]
+    fn server_grid_keeps_tile_order_across_the_origin() {
+        for level in [6, 7, 10, 14] {
+            let s = pos::encode(level, -2, 1);
+            let width = 1 << (level - 6);
+            for (x, z, expected) in [(0, 0, 0), (1, 0, 1), (0, 1, 16), (16, 0, 256),
+                (0, 16, 1024), (17, 34, 2337), (63, 63, 4095)] {
+                assert_eq!(grid_index(s, (-128 + x) * width + width/2, (64 + z) * width + width/2), expected);
+            }
+        }
     }
 
     #[test]

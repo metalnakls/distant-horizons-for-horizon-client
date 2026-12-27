@@ -71,3 +71,10 @@ kind = "HEAD"
 target = "horizon_client::game::remote::Game<'_>::poll_remote"
 helper = "src/mixins/builtin_lod.rs"
 bindings = [{ name = "game", ty = "&mut Game<'_>", value = "&mut *self" }]
+
+[[native.mixin]]
+id = "clear_remote"
+kind = "HEAD"
+target = "horizon_client::game::world_update::Game<'_>::clear_lod"
+helper = "src/mixins/clear_remote.rs"
+bindings = [{ name = "game", ty = "&mut Game<'_>", value = "&mut *self" }]
